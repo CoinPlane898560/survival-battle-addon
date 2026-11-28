@@ -1,10 +1,11 @@
-import { ActionFormData } from "@minecraft/server-ui";
-import { Game, TEAM_DATA } from "../game/data";
+import { world, system } from "@minecraft/server";
+import { ActionFormData, FormCancelationReason } from "@minecraft/server-ui";
+import { Game, TEAM_DATA, PlayerStateData } from "../game/data";
+import { transNametoPlayer } from "../utils/support-functions";
 
 export function PTPHandle(origin) {
-    if (!origin.sourceEntity || origin.sourceEntity.typeId !== 'minecraft:player') return undefined;
-
     const player = origin.sourceEntity;
+    if (!player || player.typeId !== 'minecraft:player') return undefined;
 
     if (Game.state != "play") {
         return {
@@ -20,36 +21,44 @@ export function PTPHandle(origin) {
         }
     }
 
-    let storge = [];
+    const online = new Set(world.getAllPlayers().map(p => p.name));
+    const storage = [];
 
     const form = new ActionFormData().title({ rawtext: [{ translate: `lateGameSpectator.tpUItitle` }] })
 
-    for (let i = 0; i < TeamCount; i++) {
-        const teamList = TEAM_DATA[i].list
-        const teamName = TEAM_DATA[i].name
-        const teamColor = TEAM_DATA[i].color
+    for (let i = 0; i < Game.setting.teamCount; i++) {
+        const { list: teamList, name: teamName, color: teamColor } = TEAM_DATA[i];
 
-        teamList.forEach((name) => {
-            if (world.getAllPlayers().find(p => p.name == name)) {
-                form.button(`[ §l${teamColor}${teamName}§r ] ${name}`)
-                storge.push(name)
-            }
-        })
-
+        for (const name of teamList) {
+            if (!online.has(name)) continue;
+            form.button(`[ §l${teamColor}${teamName}§r ] ${name}`)
+            storage.push(name)
+        }
     }
-    system.run(() => {
-        form.show(player).then(res => {
-            if (res.canceled) return;
-            const tpPlayer = transNametoPlayer(storge[res.selection])
-            try {
-                player.teleport(tpPlayer.location, { dimension: tpPlayer.dimension })
-            } catch (err) {
-                return {
-                    message: `command.failure.PTPnotPlayer`,
-                    status: 1
-                }
-            }
 
-        })
+    if (storage.length === 0) {
+        return {
+            message: `command.failure.PTPnotPlayer`,
+            status: 1
+        }
+    }
+
+    system.run(async () => {
+        // 채팅창이 열려 있으면 UserBusy로 취소되므로, 닫힐 때까지 재시도
+        let res;
+        do {
+            if (!player.isValid) return;
+            res = await form.show(player);
+        } while (res.canceled && res.cancelationReason === FormCancelationReason.UserBusy);
+
+        if (res.canceled || res.selection === undefined) return;
+
+        const tpPlayer = transNametoPlayer(storage[res.selection]);
+        if (!tpPlayer) {
+            player.sendMessage({ rawtext: [{ translate: `command.failure.PTPnotPlayer` }] });
+            return;
+        }
+
+        player.teleport(tpPlayer.location, { dimension: tpPlayer.dimension });
     })
 }
